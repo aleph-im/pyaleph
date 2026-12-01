@@ -47,7 +47,7 @@ from .indexer_reader import AlephIndexerReader
 LOGGER = logging.getLogger("chains.ethereum")
 LOGGER.setLevel(logging.INFO)
 CHAIN_NAME = "ETH"
-MAX_ANCHOR_BATCHES = 10_000
+MAX_ANCHOR_BATCHES = 1_000
 
 # JSON-RPC error codes indicating that a getLogs request exceeds the
 # provider's block range limit. Infura used to return -32005 but now
@@ -476,11 +476,16 @@ class EthereumConnector(ChainWriter):
                 break
 
             LOGGER.info("Chain sync: %d unconfirmed messages", len(messages))
-            response = await self.broadcast_messages(
-                account=account,
-                messages=messages,
-                nonce=nonce,
-            )
+            try:
+                response = await self.broadcast_messages(
+                    account=account,
+                    messages=messages,
+                    nonce=nonce,
+                )
+            except Exception:
+                LOGGER.exception("Error while broadcasting messages to Ethereum")
+                break
+
             LOGGER.info("Broadcast %r on %s" % (response, Chain.ETH.value))
 
             anchored += len(messages)

@@ -107,6 +107,7 @@ def get_defaults():
                 # Maximum number of messages included in one anchor transaction.
                 # This is a batch size, not a cycle-wide cap: the packer keeps
                 # sending transactions until all unconfirmed messages are anchored.
+                # Must be greater than 0; the packer raises on a non-positive value.
                 "max_unconfirmed_messages": 10000,
                 "cron": {
                     # Interval between cron job trackers runs, expressed in hours.

@@ -109,24 +109,42 @@ async def test_anchor_unconfirmed_messages_stops_on_broadcast_error(
         side_effect=[
             [SimpleNamespace(item_hash="hash-1", reception_time=1)],
             [SimpleNamespace(item_hash="hash-2", reception_time=2)],
+            [SimpleNamespace(item_hash="hash-3", reception_time=3)],
         ],
     )
 
     connector = object.__new__(EthereumConnector)
     connector.session_factory = mocker.MagicMock()
     connector.broadcast_messages = mocker.AsyncMock(
-        side_effect=RuntimeError("broadcast failed")
+        side_effect=[b"tx-1", RuntimeError("broadcast failed")]
     )
 
-    with pytest.raises(RuntimeError, match="broadcast failed"):
+    anchored = await connector._anchor_unconfirmed_messages(
+        config=mock_config,
+        account=None,
+        nonce=0,
+    )
+
+    assert anchored == 1
+    assert get_unconfirmed_messages.call_count == 2
+    assert connector.broadcast_messages.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_anchor_unconfirmed_messages_rejects_non_positive_batch_size(
+    mock_config: Config, mocker
+):
+    mock_config.aleph.jobs.max_unconfirmed_messages.value = 0
+
+    connector = object.__new__(EthereumConnector)
+    connector.session_factory = mocker.MagicMock()
+
+    with pytest.raises(ValueError, match="must be greater than 0"):
         await connector._anchor_unconfirmed_messages(
             config=mock_config,
             account=None,
             nonce=0,
         )
-
-    assert get_unconfirmed_messages.call_count == 1
-    assert connector.broadcast_messages.await_count == 1
 
 
 @pytest_asyncio.fixture

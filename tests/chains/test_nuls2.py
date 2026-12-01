@@ -105,3 +105,24 @@ async def test_anchor_unconfirmed_messages_anchors_every_batch(
     assert calls[1].kwargs["after"] == (1, "hash-2")
     assert calls[2].kwargs["after"] == (2, "hash-4")
     assert calls[3].kwargs["after"] == (3, "hash-5")
+
+
+@pytest.mark.asyncio
+async def test_anchor_unconfirmed_messages_rejects_non_positive_batch_size(
+    mock_config: Config, mocker
+):
+    mock_config.aleph.jobs.max_unconfirmed_messages.value = 0
+
+    connector = object.__new__(Nuls2Connector)
+
+    with pytest.raises(ValueError, match="must be greater than 0"):
+        await connector._anchor_unconfirmed_messages(
+            config=mock_config,
+            server=None,
+            address="address",
+            target_addr="target",
+            remark=b"remark",
+            pri_key=b"key",
+            chain_id=1,
+            nonce="0" * 16,
+        )

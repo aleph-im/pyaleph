@@ -39,7 +39,7 @@ from .chain_data_service import ChainDataService, PendingTxPublisher
 
 LOGGER = logging.getLogger("chains.nuls2")
 CHAIN_NAME = "NULS2"
-MAX_ANCHOR_BATCHES = 10_000
+MAX_ANCHOR_BATCHES = 1_000
 
 
 class Nuls2Verifier(Verifier):
