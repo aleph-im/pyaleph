@@ -76,8 +76,11 @@ async def test_anchor_unconfirmed_messages_anchors_every_batch(
     connector = object.__new__(Nuls2Connector)
     connector.session_factory = mocker.MagicMock()
     connector.chain_data_service = mocker.MagicMock()
-    connector.chain_data_service.prepare_sync_event_payload = mocker.AsyncMock(
-        return_value=SimpleNamespace(json=lambda: "payload")
+    mocker.patch.object(
+        connector.chain_data_service,
+        "prepare_sync_event_payload",
+        new_callable=mocker.AsyncMock,
+        return_value=SimpleNamespace(json=lambda: "payload"),
     )
 
     anchored, nonce = await connector._anchor_unconfirmed_messages(

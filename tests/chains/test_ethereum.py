@@ -10,7 +10,7 @@ from eth_account import Account
 from hexbytes import HexBytes
 from web3 import AsyncHTTPProvider, AsyncWeb3
 from web3.middleware import ExtraDataToPOAMiddleware
-from web3.types import RPCEndpoint
+from web3.types import Nonce, RPCEndpoint
 
 from aleph.chains.ethereum import EthereumConnector, get_contract
 from aleph.db.accessors.chains import upsert_chain_sync_status
@@ -44,23 +44,26 @@ async def test_anchor_unconfirmed_messages_anchors_every_batch(
 
     connector = object.__new__(EthereumConnector)
     connector.session_factory = mocker.MagicMock()
-    connector.broadcast_messages = mocker.AsyncMock()
+    broadcast_messages = mocker.patch.object(
+        EthereumConnector, "broadcast_messages", new_callable=mocker.AsyncMock
+    )
 
     anchored = await connector._anchor_unconfirmed_messages(
         config=mock_config,
         account=None,
-        nonce=0,
+        nonce=Nonce(0),
     )
 
     assert anchored == 5
-    assert connector.broadcast_messages.await_count == 3
+    assert broadcast_messages.await_count == 3
     assert [
-        len(call.kwargs["messages"])
-        for call in connector.broadcast_messages.await_args_list
+        len(call.kwargs["messages"]) for call in broadcast_messages.await_args_list
     ] == [2, 2, 1]
-    assert [
-        call.kwargs["nonce"] for call in connector.broadcast_messages.await_args_list
-    ] == [0, 1, 2]
+    assert [call.kwargs["nonce"] for call in broadcast_messages.await_args_list] == [
+        0,
+        1,
+        2,
+    ]
 
     calls = get_unconfirmed_messages.call_args_list
     assert calls[0].kwargs["after"] is None
@@ -86,16 +89,18 @@ async def test_anchor_unconfirmed_messages_stops_at_max_batches(
 
     connector = object.__new__(EthereumConnector)
     connector.session_factory = mocker.MagicMock()
-    connector.broadcast_messages = mocker.AsyncMock()
+    broadcast_messages = mocker.patch.object(
+        EthereumConnector, "broadcast_messages", new_callable=mocker.AsyncMock
+    )
 
     anchored = await connector._anchor_unconfirmed_messages(
         config=mock_config,
         account=None,
-        nonce=0,
+        nonce=Nonce(0),
     )
 
     assert anchored == 1
-    assert connector.broadcast_messages.await_count == 1
+    assert broadcast_messages.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -115,19 +120,22 @@ async def test_anchor_unconfirmed_messages_stops_on_broadcast_error(
 
     connector = object.__new__(EthereumConnector)
     connector.session_factory = mocker.MagicMock()
-    connector.broadcast_messages = mocker.AsyncMock(
-        side_effect=[b"tx-1", RuntimeError("broadcast failed")]
+    broadcast_messages = mocker.patch.object(
+        EthereumConnector,
+        "broadcast_messages",
+        new_callable=mocker.AsyncMock,
+        side_effect=[b"tx-1", RuntimeError("broadcast failed")],
     )
 
     anchored = await connector._anchor_unconfirmed_messages(
         config=mock_config,
         account=None,
-        nonce=0,
+        nonce=Nonce(0),
     )
 
     assert anchored == 1
     assert get_unconfirmed_messages.call_count == 2
-    assert connector.broadcast_messages.await_count == 2
+    assert broadcast_messages.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -143,7 +151,7 @@ async def test_anchor_unconfirmed_messages_rejects_non_positive_batch_size(
         await connector._anchor_unconfirmed_messages(
             config=mock_config,
             account=None,
-            nonce=0,
+            nonce=Nonce(0),
         )
 
 
