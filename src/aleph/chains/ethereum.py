@@ -521,8 +521,10 @@ class EthereumConnector(ChainWriter):
                     await asyncio.sleep(30)  # wait three (!!) blocks
                     i = 0
 
+                # Include pending transactions: a drain may queue several
+                # anchor transactions before the next cycle starts.
                 nonce = await self.web3_client.eth.get_transaction_count(
-                    account.address
+                    account.address, "pending"
                 )
 
             try:

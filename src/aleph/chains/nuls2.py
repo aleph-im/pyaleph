@@ -280,22 +280,25 @@ class Nuls2Connector(ChainWriter):
                     nonce = await get_nonce(server, address, chain_id)
                     i = 0
 
-            anchored, nonce = await self._anchor_unconfirmed_messages(
-                config=config,
-                server=server,
-                address=address,
-                target_addr=target_addr,
-                remark=remark,
-                pri_key=pri_key,
-                chain_id=chain_id,
-                nonce=nonce,
-            )
-            if anchored:
-                LOGGER.info(
-                    "Anchored %d unconfirmed messages on %s",
-                    anchored,
-                    CHAIN_NAME,
+            try:
+                anchored, nonce = await self._anchor_unconfirmed_messages(
+                    config=config,
+                    server=server,
+                    address=address,
+                    target_addr=target_addr,
+                    remark=remark,
+                    pri_key=pri_key,
+                    chain_id=chain_id,
+                    nonce=nonce,
                 )
+                if anchored:
+                    LOGGER.info(
+                        "Anchored %d unconfirmed messages on %s",
+                        anchored,
+                        CHAIN_NAME,
+                    )
+            except Exception:
+                LOGGER.exception("Error while anchoring messages to NULS2")
 
             await asyncio.sleep(config.nuls2.commit_delay.value)
             i += 1
