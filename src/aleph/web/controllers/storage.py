@@ -54,6 +54,7 @@ from aleph.web.controllers.utils import (
     broadcast_and_process_message,
     broadcast_status_to_http_status,
     mq_make_aleph_message_topic_queue,
+    validate_sender_not_blocked,
 )
 
 logger = logging.getLogger(__name__)
@@ -425,6 +426,8 @@ async def storage_add_file(request: web.Request):
         description: Bad request
       '402':
         description: Insufficient balance
+      '403':
+        description: Sender is blocked by this node
       '413':
         description: File too large
     """
@@ -498,6 +501,7 @@ async def storage_add_file(request: web.Request):
 
             message = storage_metadata.message
             sync = storage_metadata.sync
+            validate_sender_not_blocked(message, config)
         else:
             message = None
             sync = False

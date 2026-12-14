@@ -251,6 +251,33 @@ async def add_file_with_message_202(
 
 
 @pytest.mark.asyncio
+async def test_storage_add_file_rejects_blocked_sender(
+    api_client, session_factory: DbSessionFactory, mock_config, mocker
+):
+    mock_config.aleph.blocked_senders.value = [str(MESSAGE_DICT["sender"]).lower()]
+    broadcast = mocker.patch(
+        "aleph.web.controllers.storage.broadcast_and_process_message"
+    )
+
+    form_data = aiohttp.FormData()
+    form_data.add_field("file", BytesIO(FILE_CONTENT))
+    form_data.add_field(
+        "metadata",
+        json.dumps({"message": MESSAGE_DICT, "sync": False}),
+        content_type="application/json",
+    )
+
+    response = await api_client.post(STORAGE_ADD_FILE_URI, data=form_data)
+    body = await response.text()
+    assert response.status == 403, body
+    assert "Sender is blocked by this node" in body
+    broadcast.assert_not_called()
+
+    with session_factory() as session:
+        assert get_file(session=session, file_hash=EXPECTED_FILE_SHA256) is None
+
+
+@pytest.mark.asyncio
 async def test_storage_add_file(api_client, session_factory: DbSessionFactory):
     await add_file(
         api_client,

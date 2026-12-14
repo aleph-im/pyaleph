@@ -19,3 +19,7 @@ def test_is_blocked_sender_returns_false_for_unlisted_sender():
 
 def test_is_blocked_sender_returns_false_for_empty_blocklist():
     assert not is_blocked_sender("0xabcdef", [])
+
+
+def test_is_blocked_sender_accepts_none():
+    assert not is_blocked_sender("0xabcdef", None)

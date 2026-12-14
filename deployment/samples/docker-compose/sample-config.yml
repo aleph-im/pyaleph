@@ -39,7 +39,8 @@ ipfs:
 
 aleph:
   queue_topic: ALEPH-TEST
-  # Sender addresses whose messages this node rejects (case-insensitive).
+  # Sender addresses whose live messages this node rejects (case-insensitive).
+  # On-chain replays are still processed to keep history consistent.
   blocked_senders: []
 
 

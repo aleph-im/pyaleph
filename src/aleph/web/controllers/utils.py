@@ -241,6 +241,14 @@ async def mq_read_one_message(
         await mq_queue.cancel(consumer_tag)
 
 
+def validate_sender_not_blocked(
+    pending_message: BasePendingMessage, config: Config
+) -> None:
+    """Reject a message if its sender is configured as blocked."""
+    if is_blocked_sender(pending_message.sender, config.aleph.blocked_senders.value):
+        raise web.HTTPForbidden(text="Sender is blocked by this node")
+
+
 def validate_message_dict(
     message_dict: Mapping[str, Any], config: Config
 ) -> BasePendingMessage:
@@ -249,8 +257,7 @@ def validate_message_dict(
     except InvalidMessageException as e:
         raise web.HTTPUnprocessableEntity(text=str(e))
 
-    if is_blocked_sender(message.sender, config.aleph.blocked_senders.value):
-        raise web.HTTPForbidden(reason="Sender is blocked by this node")
+    validate_sender_not_blocked(message, config)
 
     return message
 
@@ -346,11 +353,13 @@ async def broadcast_and_process_message(
                          if not provided, the function will call format_pending_message_dict().
     """
 
+    # Blocked senders must be rejected before publishing or processing anything.
+    config = get_config_from_request(request)
+    validate_sender_not_blocked(pending_message, config)
+
     # In sync mode, wait for a message processing event. We need to create the queue
     # before publishing the message on P2P topics in order to guarantee that the event
     # will be picked up.
-    config = get_config_from_request(request)
-
     if sync:
         mq_channel = await get_mq_channel_from_request(request=request, logger=logger)
         mq_queue = await mq_make_aleph_message_topic_queue(

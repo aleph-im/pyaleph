@@ -123,7 +123,7 @@ async def pub_json(request: web.Request):
             schema:
               $ref: '#/components/schemas/PublicationStatus'
       '403':
-        description: Unauthorized topic
+        description: Unauthorized topic or blocked sender
       '422':
         description: Invalid data format
     """
@@ -184,6 +184,8 @@ async def pub_message(request: web.Request):
           application/json:
             schema:
               $ref: '#/components/schemas/BroadcastStatus'
+      '403':
+        description: Sender is blocked by this node
       '422':
         description: Validation error
     """

@@ -1,6 +1,12 @@
 import json
+import logging
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from aleph_message.models import parse_message
+
+from aleph.web.controllers.utils import broadcast_and_process_message
 
 SENDER = "0x696879aE4F6d8DaDD5b8F1cbb1e663B89b08f106"
 
@@ -43,3 +49,27 @@ async def test_pub_json_rejects_blocked_sender(mock_config, ccn_api_client, mock
 
     assert response.status == 403, await response.text()
     pub_p2p.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_broadcast_and_process_message_rejects_blocked_sender(
+    mock_config, ccn_test_aiohttp_app, mocker
+):
+    mock_config.aleph.blocked_senders.value = [SENDER.lower()]
+    pub_p2p = mocker.patch("aleph.web.controllers.utils.pub_on_p2p_topics")
+    mq_channel = mocker.patch("aleph.web.controllers.utils.get_mq_channel_from_request")
+    request = make_mocked_request("POST", "/api/v0/messages", app=ccn_test_aiohttp_app)
+
+    with pytest.raises(web.HTTPForbidden) as exc_info:
+        await broadcast_and_process_message(
+            pending_message=parse_message(
+                {**MESSAGE, "content": json.loads(MESSAGE["item_content"])}
+            ),
+            sync=True,
+            request=request,
+            logger=logging.getLogger(__name__),
+        )
+
+    assert exc_info.value.text == "Sender is blocked by this node"
+    pub_p2p.assert_not_called()
+    mq_channel.assert_not_called()
