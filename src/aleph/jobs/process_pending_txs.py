@@ -19,10 +19,11 @@ from aleph.db.models import PendingTxDb
 from aleph.handlers.message_handler import MessagePublisher
 from aleph.services.cache.node_cache import NodeCache
 from aleph.services.ipfs.service import IpfsService
-from aleph.services.storage.fileystem_engine import FileSystemStorageEngine
+from aleph.services.storage.factory import make_storage_engine
 from aleph.storage import StorageService
 from aleph.toolkit.lifecycle import closing_quietly, install_signal_handlers
 from aleph.toolkit.logging import setup_logging
+from aleph.toolkit.loop_watchdog import start_loop_watchdog
 from aleph.toolkit.monitoring import setup_sentry
 from aleph.toolkit.rabbitmq import make_mq_conn
 from aleph.toolkit.timestamp import utc_now
@@ -132,10 +133,14 @@ async def handle_txs_task(config: Config):
         type=aio_pika.ExchangeType.TOPIC,
         auto_delete=False,
     )
-    pending_tx_queue = await make_pending_tx_queue(config=config, channel=mq_channel)
+    pending_tx_queue = await make_pending_tx_queue(
+        config=config, connection=mq_conn, channel=mq_channel
+    )
 
+    storage_engine = make_storage_engine(config)
     async with (
         disposing_engine(engine),
+        closing_quietly("storage engine", storage_engine),
         closing_quietly("aleph-txs MQ connection", mq_conn),
         NodeCache(
             redis_host=config.redis.host.value,
@@ -145,7 +150,7 @@ async def handle_txs_task(config: Config):
         IpfsService.new(config) as ipfs_service,
     ):
         storage_service = StorageService(
-            storage_engine=FileSystemStorageEngine(folder=config.storage.folder.value),
+            storage_engine=storage_engine,
             ipfs_service=ipfs_service,
             node_cache=node_cache,
         )
@@ -193,12 +198,16 @@ def pending_txs_subprocess(config_values: Dict):
     )
 
     async def _runner():
+        watchdog = start_loop_watchdog(config)
         task = asyncio.create_task(handle_txs_task(config))
         install_signal_handlers(asyncio.get_running_loop(), task.cancel)
         try:
             await task
         except asyncio.CancelledError:
             LOGGER.info("Pending txs subprocess cancelled by signal")
+        finally:
+            if watchdog is not None:
+                watchdog.stop()
 
     try:
         asyncio.run(_runner())

@@ -79,6 +79,106 @@ The endpoint should look like:
 
 Edit the `config.yml` file to add the endpoint URL in the field [ethereum > api_url].
 
+Secrets from the environment
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Instead of writing secrets in `config.yml`, you can set the `POSTGRES_PASSWORD`,
+`RABBITMQ_PASSWORD`, `SENTRY_DSN`, `NULS2_PRIVATE_KEY` and `ETHEREUM_PRIVATE_KEY`
+environment variables. When set, they override the value from the configuration file.
+
+Passwords from files
+^^^^^^^^^^^^^^^^^^^^
+
+The PostgreSQL and RabbitMQ passwords can also be read from files, for example a
+Kubernetes Secret or a Docker secret mounted in the container. Set
+`postgres.password_file` / `rabbitmq.password_file` in `config.yml`, or the
+`POSTGRES_PASSWORD_FILE` / `RABBITMQ_PASSWORD_FILE` environment variables. A file,
+when set, wins over the inline value and the password environment variable. Trailing
+whitespace (such as a final newline) is stripped. A missing or empty file is an
+error at startup, with the path in the message.
+
+.. code-block:: yaml
+
+    postgres:
+        password_file: /run/secrets/postgres-password
+    rabbitmq:
+        password_file: /run/secrets/rabbitmq-password
+
+The PostgreSQL password file is read again for every new database connection, so the
+password can be rotated without restarting the node. Rotate in this order:
+
+1. update the password file (Secret) first;
+2. then run `ALTER ROLE ... PASSWORD` promptly.
+
+Between the two steps, the role still has the old password: the node retries once with
+the last password that worked and logs a warning. A PostgreSQL role has a single
+password, so the reverse order (`ALTER ROLE` first) fails new connections until the file
+is refreshed, for as long as the file takes to update. A node process that starts
+between the file update and `ALTER ROLE` has no last known good password yet and cannot
+connect until `ALTER ROLE` runs, which is why the second step should follow the first
+promptly.
+
+The retry recognises the rejection by its SQLSTATE or, when the driver does not report
+one, by PostgreSQL's English message. With a non-English `lc_messages` on the server the
+retry does not trigger (the connection fails as it would without it).
+
+Existing pooled connections are not affected by a password change.
+
+The RabbitMQ password file is read when each process opens its RabbitMQ connection.
+Automatic reconnects reuse that password, so rotating the RabbitMQ password takes a
+restart of the node.
+
+Object storage
+^^^^^^^^^^^^^^
+
+By default the node keeps its files in a local folder (`storage.folder`). It can
+keep them in an S3-compatible bucket instead (`Garage <https://garagehq.deuxfleurs.fr/>`_,
+MinIO, AWS S3), so the files survive the loss of a single disk or machine. Set
+`storage.engine` to `s3` and fill the `storage.s3` block:
+
+.. code-block:: yaml
+
+    storage:
+        engine: s3
+        s3:
+            endpoint_url: https://s3.garage.svc
+            region: garage
+            bucket: aleph-files
+            prefix: ""
+            access_key_id: GK0123456789abcdef
+            secret_access_key_file: /run/secrets/s3-secret-access-key
+            # ca_bundle: /etc/ssl/certs/garage-ca.pem
+
+* Objects are stored under `<prefix><file hash>`; `prefix` (empty by default) lets
+  several nodes share one bucket. No separator is added: write `prefix: node-1/` to get
+  `node-1/<file hash>` (`prefix: node-1` gives `node-1<file hash>`).
+* Requests use path-style addressing (`https://s3.garage.svc/<bucket>/<key>`), so no
+  wildcard DNS name or certificate is needed for the bucket.
+* The bucket must exist. Each node process checks it once, on its first storage
+  operation, and fails with an error naming the bucket and the endpoint if the bucket
+  is missing or the key is rejected. A bucket deleted after that check makes files
+  look absent to existence checks (S3 answers both with a 404) while reads and writes
+  fail.
+* The key needs these permissions on the bucket:
+
+  * Garage: read and write on the bucket (`garage bucket allow --read --write`).
+  * AWS S3 and other IAM-style stores: `s3:ListBucket` (for the bucket check, and so
+    that a missing object answers 404 rather than 403) and `s3:GetObject`,
+    `s3:PutObject`, `s3:DeleteObject` on the objects.
+* The access key can be set with `STORAGE_S3_ACCESS_KEY_ID`, the secret key with
+  `STORAGE_S3_SECRET_ACCESS_KEY` or, preferably, read from a file with
+  `secret_access_key_file` (or `STORAGE_S3_SECRET_ACCESS_KEY_FILE`). The file wins over
+  the other two, has its trailing whitespace stripped, and is read once at startup:
+  rotating the S3 key takes a restart.
+* `ca_bundle` is a PEM file used to verify the endpoint certificate (for a private CA).
+  When unset, the system trust store applies, or `AWS_CA_BUNDLE` when it is set.
+* Requests are retried up to 5 attempts (standard retry mode), with a 5 s connect
+  timeout and a 60 s read timeout.
+
+Switching engines does not move existing files: copy the content of `storage.folder`
+into the bucket (under the prefix) before restarting the node with `engine: s3`, for
+example with `rclone copy` or `aws s3 sync`.
+
 Sentry DSN
 ^^^^^^^^^^
 
@@ -121,6 +221,7 @@ Download the Kubo config file script and Docker Compose file that defines how to
 .. parsed-literal::
     wget "https://raw.githubusercontent.com/aleph-im/pyaleph/|pyaleph_version|/deployment/scripts/001-update-ipfs-config.sh"
     wget "https://raw.githubusercontent.com/aleph-im/pyaleph/|pyaleph_version|/deployment/samples/docker-compose/docker-compose.yml"
+    wget "https://raw.githubusercontent.com/aleph-im/pyaleph/|pyaleph_version|/deployment/samples/docker-compose/rabbitmq.conf"
 
 At this stage, you will need your configuration file and your keys.
 Check the configuration section to see how you can generate them.
@@ -180,6 +281,22 @@ Check the logs
 Make sure that no error is displayed in the logs.
 
 You can use `docker-compose logs` and `docker logs` for this purpose.
+
+Stalls and restarts
+-------------------
+
+Each pyaleph process (the main process and the three job subprocesses) watches
+its own event loop from a thread. When the loop has not run for
+``aleph.watchdog.stall_timeout_s`` seconds (default 300), the process writes
+every thread's stack trace to its error output, logs the stall at CRITICAL and
+exits with status 2; the ``restart: always`` policy of the Compose file then
+restarts the container. This bounds a synchronous call that never returns, such
+as a database connection attempt against a half-open connection. The main
+process also exits with status 2 as soon as one of its job subprocesses dies.
+A stack trace ending in a database driver call points at the database or at
+the network between the node and it. Keep the timeout above
+``postgres.statement_timeout_ms``: a synchronous query blocks the loop for its
+whole duration. ``stall_timeout_s: 0`` disables the watchdog.
 
 Check IPFS
 ----------

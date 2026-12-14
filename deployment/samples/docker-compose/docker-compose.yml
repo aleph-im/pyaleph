@@ -38,7 +38,14 @@ services:
       - pyaleph-local-storage:/var/lib/pyaleph
     environment:
       CCN_CONFIG_API_PORT: 4024
+      # Gunicorn bind addresses (space-separated). Defaults to [::]:PORT when IPv6 is available
+      # (it also accepts IPv4), else 0.0.0.0:PORT. Do not list both families unless
+      # net.ipv6.bindv6only=1, otherwise the second bind fails with EADDRINUSE.
+      # CCN_CONFIG_API_BIND: "[::]:4024"
       CCN_CONFIG_API_NB_WORKERS: 8
+      # Uncomment to enable gunicorn's own access log (the app already logs
+      # one JSON line per request).
+      # CCN_CONFIG_API_ACCESS_LOG: "1"
     depends_on:
       - pyaleph
     networks:
@@ -85,12 +92,14 @@ services:
 
   rabbitmq:
     restart: always
-    image: rabbitmq:3.11.15-management
+    image: rabbitmq:4.3.7-management
     networks:
       - pyaleph
     environment:
       RABBITMQ_DEFAULT_USER: aleph-p2p
       RABBITMQ_DEFAULT_PASS: change-me!
+    volumes:
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/20-pyaleph.conf:ro
     ports:
       - "127.0.0.1:5672:5672"
       - "127.0.0.1:15672:15672"
