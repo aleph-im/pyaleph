@@ -1,12 +1,13 @@
 import logging
 
-from configmanager import Config
+from configmanager import Config, Item
 
 from aleph.toolkit.constants import (
     DEFAULT_MAX_FILE_SIZE,
     DEFAULT_MAX_UNAUTHENTICATED_UPLOAD_FILE_SIZE,
     DEFAULT_MAX_UPLOAD_CAR_SIZE,
     DEFAULT_MAX_UPLOAD_FILE_SIZE,
+    DEFAULT_REMOVAL_GRACE_PERIOD_HOURS,
 )
 
 
@@ -38,15 +39,14 @@ def get_defaults():
             },
             "corechannel": {
                 # Address of the corechannel aggregate owner.
-                "address": "0xa1B3bb7d2332383D96b7796B908fB7f7F3c2Be10",
+                "address": "0xF45f6F13BF2A2Eb6Afa83FCC9e530DcF238b5D74",
                 # TTL of the cached CCN peer IDs, in seconds.
                 "cache_ttl": 300,
             },
             "balances": {
                 # Addresses allowed to publish balance updates.
                 "addresses": [
-                    "0xB34f25f2c935bCA437C061547eA12851d719dEFb",
-                    "0xa1B3bb7d2332383D96b7796B908fB7f7F3c2Be10",
+                    "0xF45f6F13BF2A2Eb6Afa83FCC9e530DcF238b5D74",
                 ],
                 # POST message type for balance updates.
                 "post_type": "balances-update",
@@ -68,7 +68,8 @@ def get_defaults():
             "scoring": {
                 # Addresses allowed to publish node scoring metrics.
                 "addresses": [
-                    "0x4D52380D3191274a04846c89c069E6C3F2Ed94e4",
+                    "0x289670c1703551198cb16b7608fAb4946181D339",
+                    "0xDBCED11DFc1b95cb6683a89e6c7beF32Facfc0F6",
                 ],
                 # Channel scoring messages are published on.
                 "channel": "aleph-scoring",
@@ -82,6 +83,16 @@ def get_defaults():
                 # pre-created. Guards against incoming scoring posts
                 # falling into the DEFAULT catch-all partition.
                 "partition_lookahead_months": 1,
+            },
+            "watchdog": {
+                # Each pyaleph process (the main process and the job
+                # subprocesses) exits with status 2 when its event loop has
+                # not run for this many seconds, so the supervisor restarts
+                # it. Bounds a synchronous call that never returns, such as a
+                # database connect to a half-open connection. Keep it above
+                # postgres.statement_timeout_ms: a synchronous query blocks
+                # the loop for its whole duration. 0 disables the watchdog.
+                "stall_timeout_s": 300,
             },
             "jobs": {
                 "pending_messages": {
@@ -98,7 +109,10 @@ def get_defaults():
                     # Maximum number of chain/sync events processed at the same time.
                     "max_concurrency": 20,
                 },
-                # Maximum number of unconfirmed messages collected per packing cycle.
+                # Maximum number of messages included in one anchor transaction.
+                # This is a batch size, not a cycle-wide cap: the packer keeps
+                # sending transactions until all unconfirmed messages are anchored.
+                # Must be greater than 0; the packer raises on a non-positive value.
                 "max_unconfirmed_messages": 10000,
                 "cron": {
                     # Interval between cron job trackers runs, expressed in hours.
@@ -141,7 +155,10 @@ def get_defaults():
             "topics": ["ALIVE", "ALEPH-TEST"],
         },
         "storage": {
-            # Folder used to store files on the node.
+            # Where files are kept: "filesystem" (the `folder` below) or "s3"
+            # (an S3-compatible bucket, see the `s3` block).
+            "engine": "filesystem",
+            # Folder used to store files on the node (filesystem engine).
             "folder": "/var/lib/pyaleph",
             # Whether to store files on the node.
             "store_files": True,
@@ -149,10 +166,45 @@ def get_defaults():
             "garbage_collector_period": 24,
             # Grace period for files, expressed in hours.
             "grace_period": 24,
+            # How long a balance-driven removal stays reversible, in hours.
+            # Override with STORAGE_REMOVAL_GRACE_PERIOD_HOURS.
+            "removal_grace_period_hours": Item(
+                default=DEFAULT_REMOVAL_GRACE_PERIOD_HOURS,
+                envvar="STORAGE_REMOVAL_GRACE_PERIOD_HOURS",
+            ),
             # Maximum file size for authenticated uploads, in bytes.
             "max_file_size": DEFAULT_MAX_FILE_SIZE,
             # Maximum file size for unauthenticated uploads, in bytes.
             "max_unauthenticated_upload_file_size": DEFAULT_MAX_UNAUTHENTICATED_UPLOAD_FILE_SIZE,
+            # S3-compatible object storage (Garage, MinIO, AWS S3), used when
+            # `engine` is "s3". Requests use path-style addressing.
+            "s3": {
+                # Endpoint URL, e.g. https://s3.garage.svc.
+                "endpoint_url": None,
+                # Region used to sign requests ("garage" for Garage).
+                "region": "garage",
+                # Bucket holding the files. Must exist; checked at first use.
+                "bucket": None,
+                # Prepended to every object key: objects are `<prefix><hash>`.
+                "prefix": "",
+                # Override with STORAGE_S3_ACCESS_KEY_ID.
+                "access_key_id": Item(default=None, envvar="STORAGE_S3_ACCESS_KEY_ID"),
+                # Override with STORAGE_S3_SECRET_ACCESS_KEY.
+                "secret_access_key": Item(
+                    default=None, envvar="STORAGE_S3_SECRET_ACCESS_KEY"
+                ),
+                # File holding the secret key (e.g. a mounted Kubernetes
+                # Secret), read once at startup with trailing whitespace
+                # stripped. Wins over `secret_access_key`; a missing or empty
+                # file is a startup error.
+                # Override with STORAGE_S3_SECRET_ACCESS_KEY_FILE.
+                "secret_access_key_file": Item(
+                    default=None, envvar="STORAGE_S3_SECRET_ACCESS_KEY_FILE"
+                ),
+                # CA bundle (PEM file) used to verify the endpoint certificate.
+                # When unset, the system store (or AWS_CA_BUNDLE) applies.
+                "ca_bundle": None,
+            },
         },
         "nuls2": {
             # NULS2 chain ID.
@@ -166,7 +218,8 @@ def get_defaults():
             # NULS2 explorer URL.
             "explorer_url": "https://nuls.world",
             # NULS2 private key. Only required if packing_node is set to true.
-            "private_key": None,
+            # Override with NULS2_PRIVATE_KEY.
+            "private_key": Item(default=None, envvar="NULS2_PRIVATE_KEY"),
             # Address of the aleph.im smart contract on NULS2.
             "sync_address": None,
             # Delay in seconds between publication attempts.
@@ -190,7 +243,8 @@ def get_defaults():
             # Ethereum chain ID.
             "chain_id": 1,
             # Ethereum private key. Only required if packing_node is set to true.
-            "private_key": None,
+            # Override with ETHEREUM_PRIVATE_KEY.
+            "private_key": Item(default=None, envvar="ETHEREUM_PRIVATE_KEY"),
             # Address of the aleph.im smart contract on Ethereum.
             "sync_contract": None,
             # Ethereum block height to start from when fetching sync events.
@@ -226,7 +280,18 @@ def get_defaults():
             # Username for the local PostgreSQL database.
             "user": "aleph",
             # Password for the local PostgreSQL database.
-            "password": "decentralize-everything",
+            # Override with POSTGRES_PASSWORD.
+            "password": Item(
+                default="decentralize-everything", envvar="POSTGRES_PASSWORD"
+            ),
+            # File holding the password (e.g. a mounted Kubernetes Secret),
+            # read with trailing whitespace stripped. Wins over `password` and
+            # POSTGRES_PASSWORD; a missing or empty file is a startup error.
+            # Re-read for every new connection, so a rotated password is used
+            # without a restart; if PostgreSQL rejects it (role not altered
+            # yet), the last password that worked is tried once more.
+            # Override with POSTGRES_PASSWORD_FILE.
+            "password_file": Item(default=None, envvar="POSTGRES_PASSWORD_FILE"),
             # Maximum number of concurrent connections to the local PostgreSQL database.
             "pool_size": 50,
             # Check if DB connections are still alive before reusing them.
@@ -245,6 +310,27 @@ def get_defaults():
             # Abort a transaction left open but idle longer than this (ms),
             # reclaiming leaked "idle in transaction" sessions. 0 disables.
             "idle_in_transaction_session_timeout_ms": 300000,
+            # Give up establishing a connection (TCP, TLS, auth) after this
+            # many seconds. Without it, a connection through a router whose
+            # backend vanished (e.g. during a failover) blocks the process
+            # forever while it still looks healthy. Set in the connection
+            # URL, so it overrides a PGCONNECT_TIMEOUT environment variable.
+            # libpq applies it per host/address and treats 1 as 2 (2 s
+            # minimum). 0 = no limit (asyncpg then uses its own 60 s default).
+            "connect_timeout_s": 10,
+            # TLS mode: disable, allow, prefer, require, verify-ca or
+            # verify-full. Unset = libpq default (prefer) and PGSSLMODE is
+            # honoured; set here to pin it.
+            "sslmode": None,
+            # TCP keepalives, so a server that silently disappears after the
+            # connection is established is detected in about
+            # idle + interval * count seconds instead of the kernel default
+            # (2 hours). Applies to the libpq (psycopg2) driver only: the
+            # worker loops, the API and migrations; asyncpg has no keepalive
+            # settings. 0 on any of them = keep the OS default for that knob.
+            "keepalives_idle_s": 60,
+            "keepalives_interval_s": 10,
+            "keepalives_count": 5,
         },
         "ipfs": {
             # Whether to enable storage and communication on IPFS.
@@ -305,7 +391,15 @@ def get_defaults():
             # Username of the RabbitMQ service.
             "username": "aleph-p2p",
             # Password of the RabbitMQ service.
-            "password": "change-me!",
+            # Override with RABBITMQ_PASSWORD.
+            "password": Item(default="change-me!", envvar="RABBITMQ_PASSWORD"),
+            # File holding the password, read with trailing whitespace
+            # stripped. Wins over `password` and RABBITMQ_PASSWORD; a missing
+            # or empty file is a startup error. Read when a process opens its
+            # RabbitMQ connection: automatic reconnects reuse that password,
+            # so rotating it takes a restart of the node.
+            # Override with RABBITMQ_PASSWORD_FILE.
+            "password_file": Item(default=None, envvar="RABBITMQ_PASSWORD_FILE"),
             # Name of the exchange used to publish messages from the node to the P2P network.
             "pub_exchange": "p2p-publish",
             # Name of the exchange used to publish messages from the P2P network to the node.
@@ -327,7 +421,8 @@ def get_defaults():
         },
         "sentry": {
             # Sentry DSN.
-            "dsn": None,
+            # Override with SENTRY_DSN.
+            "dsn": Item(default=None, envvar="SENTRY_DSN"),
             # Sentry trace sample rate.
             "traces_sample_rate": None,
         },

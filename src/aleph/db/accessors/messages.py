@@ -1,9 +1,31 @@
 import datetime as dt
 import traceback
-from typing import Any, Iterable, Mapping, Optional, Sequence, Tuple, Union, overload
+from typing import (
+    Any,
+    Collection,
+    Iterable,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+    overload,
+)
 
 from aleph_message.models import Chain, ItemHash, MessageType, PaymentType
-from sqlalchemy import delete, func, nullsfirst, nullslast, select, text, update
+from sqlalchemy import (
+    TIMESTAMP,
+    and_,
+    delete,
+    func,
+    nullsfirst,
+    nullslast,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.sql import Insert, Select
@@ -421,15 +443,30 @@ def get_message_stats_by_address(
 # TODO: declare a type that will match the result (something like UnconfirmedMessageDb)
 #       and translate the time field to epoch.
 def get_unconfirmed_messages(
-    session: DbSession, limit: int = 100, offset: int = 0
+    session: DbSession,
+    limit: int = 100,
+    after: Optional[Tuple[dt.datetime, str]] = None,
 ) -> Iterable[MessageDb]:
-    select_stmt = (
-        select(MessageDb)
-        .where(MessageDb.signature.isnot(None) & MessageDb.first_confirmed_at.is_(None))
-        .order_by(MessageDb.reception_time.asc())
+    select_stmt = select(MessageDb).where(
+        MessageDb.signature.isnot(None) & MessageDb.first_confirmed_at.is_(None)
     )
 
-    return (session.execute(select_stmt.limit(limit).offset(offset))).scalars()
+    if after is not None:
+        after_reception_time, after_item_hash = after
+        select_stmt = select_stmt.where(
+            or_(
+                MessageDb.reception_time > after_reception_time,
+                and_(
+                    MessageDb.reception_time == after_reception_time,
+                    MessageDb.item_hash > after_item_hash,
+                ),
+            )
+        )
+
+    select_stmt = select_stmt.order_by(
+        MessageDb.reception_time.asc(), MessageDb.item_hash.asc()
+    ).limit(limit)
+    return session.execute(select_stmt).scalars()
 
 
 def make_message_upsert_query(message: MessageDb) -> Insert:
@@ -635,12 +672,23 @@ def get_removed_message(
     ).scalar()
 
 
-def upsert_removed_message_size(session: DbSession, item_hash: str) -> None:
+def upsert_removal_snapshot(
+    session: DbSession,
+    item_hash: str,
+    remove_after: dt.datetime,
+) -> None:
     """
-    Snapshot the file size of a message entering REMOVING. The garbage
-    collector deletes the files row before the status flips to REMOVED, so
-    the size must be captured while the message is still alive. The size is
-    NULL for non-STORE messages.
+    Snapshot the state a removal needs at PROCESSED->REMOVING: the file size,
+    and the deadline before which the removal must stay reversible.
+
+    The garbage collector deletes the files row before the status flips to
+    REMOVED, so the size must be captured while the message is still alive.
+    The size is NULL for non-STORE messages.
+
+    ``remove_after`` is the earliest time the collector may finalize the
+    removal. A flip always writes a full window and clears any previous
+    finalization stamp: a stale record left behind by an earlier removal must
+    not shorten or bypass the new one.
     """
     size_subquery = (
         select(StoredFileDb.size)
@@ -648,16 +696,44 @@ def upsert_removed_message_size(session: DbSession, item_hash: str) -> None:
         .scalar_subquery()
     )
     insert_stmt = insert(RemovedMessageDb).from_select(
-        ["item_hash", "size"],
-        select(MessageDb.item_hash, size_subquery).where(
-            MessageDb.item_hash == item_hash
-        ),
+        ["item_hash", "size", "remove_after"],
+        select(
+            MessageDb.item_hash,
+            size_subquery,
+            literal(remove_after, TIMESTAMP(timezone=True)),
+        ).where(MessageDb.item_hash == item_hash),
     )
     upsert_stmt = insert_stmt.on_conflict_do_update(
         constraint="removed_messages_pkey",
-        set_={"size": insert_stmt.excluded.size},
+        set_={
+            "size": insert_stmt.excluded.size,
+            "remove_after": insert_stmt.excluded.remove_after,
+            "removed_at": None,
+        },
     )
     session.execute(upsert_stmt)
+
+
+def get_hashes_within_removal_grace_period(
+    session: DbSession, now: dt.datetime, item_hashes: Collection[str]
+) -> Set[str]:
+    """
+    Which of ``item_hashes`` are still inside their reversible grace period.
+
+    Restricted to the hashes the caller is about to examine: ``removed_messages``
+    is append-only, so a table-wide query would scan rows whose removals are
+    long finalized and are not candidates for this pass.
+    """
+    if not item_hashes:
+        return set()
+
+    select_stmt = select(RemovedMessageDb.item_hash).where(
+        RemovedMessageDb.item_hash.in_(item_hashes),
+        RemovedMessageDb.removed_at.is_(None),
+        RemovedMessageDb.remove_after.isnot(None),
+        RemovedMessageDb.remove_after > now,
+    )
+    return set(session.execute(select_stmt).scalars())
 
 
 def delete_removed_message(session: DbSession, item_hash: str) -> None:

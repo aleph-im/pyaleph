@@ -19,11 +19,17 @@ from aleph.db.connection import disposing_engine, make_engine, make_session_fact
 from aleph.handlers.message_handler import MessageHandler
 from aleph.services.cache.node_cache import NodeCache
 from aleph.services.ipfs import IpfsService
-from aleph.services.storage.fileystem_engine import FileSystemStorageEngine
+from aleph.services.storage.factory import make_storage_engine
 from aleph.storage import StorageService
-from aleph.toolkit.lifecycle import install_signal_handlers, safe_async_cleanup
+from aleph.toolkit.lifecycle import (
+    closing_quietly,
+    install_signal_handlers,
+    safe_async_cleanup,
+)
 from aleph.toolkit.logging import setup_logging
+from aleph.toolkit.loop_watchdog import start_loop_watchdog
 from aleph.toolkit.monitoring import setup_sentry
+from aleph.toolkit.rabbitmq import declare_durable_queue, rabbitmq_password
 from aleph.toolkit.timestamp import utc_now
 from aleph.types.db_session import DbSessionFactory
 from aleph.types.message_processing_result import MessageProcessingResult
@@ -86,8 +92,8 @@ class PendingMessageProcessor(MessageJob):
             type=aio_pika.ExchangeType.TOPIC,
             auto_delete=False,
         )
-        pending_message_queue = await channel.declare_queue(
-            name="pending_message_queue"
+        pending_message_queue = await declare_durable_queue(
+            connection=mq_conn, channel=channel, name="pending_message_queue"
         )
         await pending_message_queue.bind(
             pending_message_exchange, routing_key="process.*"
@@ -169,8 +175,10 @@ async def fetch_and_process_messages_task(config: Config):
     engine = make_engine(config=config, application_name="aleph-process")
     session_factory = make_session_factory(engine)
 
+    storage_engine = make_storage_engine(config)
     async with (
         disposing_engine(engine),
+        closing_quietly("storage engine", storage_engine),
         NodeCache(
             redis_host=config.redis.host.value,
             redis_port=config.redis.port.value,
@@ -179,7 +187,7 @@ async def fetch_and_process_messages_task(config: Config):
         IpfsService.new(config) as ipfs_service,
     ):
         storage_service = StorageService(
-            storage_engine=FileSystemStorageEngine(folder=config.storage.folder.value),
+            storage_engine=storage_engine,
             ipfs_service=ipfs_service,
             node_cache=node_cache,
         )
@@ -196,7 +204,7 @@ async def fetch_and_process_messages_task(config: Config):
             mq_host=config.p2p.mq_host.value,
             mq_port=config.rabbitmq.port.value,
             mq_username=config.rabbitmq.username.value,
-            mq_password=config.rabbitmq.password.value,
+            mq_password=rabbitmq_password(config),
             message_exchange_name=config.rabbitmq.message_exchange.value,
             pending_message_exchange_name=config.rabbitmq.pending_message_exchange.value,
             mq_heartbeat=config.rabbitmq.heartbeat.value,
@@ -247,12 +255,16 @@ def pending_messages_subprocess(config_values: Dict):
     )
 
     async def _runner():
+        watchdog = start_loop_watchdog(config)
         task = asyncio.create_task(fetch_and_process_messages_task(config=config))
         install_signal_handlers(asyncio.get_running_loop(), task.cancel)
         try:
             await task
         except asyncio.CancelledError:
             LOGGER.info("Process messages subprocess cancelled by signal")
+        finally:
+            if watchdog is not None:
+                watchdog.stop()
 
     try:
         asyncio.run(_runner())
