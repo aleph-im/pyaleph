@@ -29,6 +29,7 @@ from aleph.web.controllers.utils import (
     add_grace_period_for_file,
     broadcast_and_process_message,
     broadcast_status_to_http_status,
+    validate_sender_not_blocked,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ async def ipfs_add_file(request: web.Request):
       '402':
         description: Insufficient balance for the STORE message
       '403':
-        description: IPFS disabled on this node, or signature invalid
+        description: IPFS disabled, sender blocked, or signature invalid
       '413':
         description: File too large
       '422':
@@ -164,6 +165,7 @@ async def ipfs_add_file(request: web.Request):
                 )
             message = storage_metadata.message
             sync = storage_metadata.sync
+            validate_sender_not_blocked(message, config)
 
             await _verify_message_signature(
                 pending_message=message, signature_verifier=signature_verifier
@@ -317,7 +319,7 @@ async def ipfs_add_car(request: web.Request):
       '402':
         description: Insufficient balance for the STORE message.
       '403':
-        description: IPFS disabled, or signature invalid.
+        description: IPFS disabled, sender blocked, or signature invalid.
       '413':
         description: CAR exceeds ipfs.max_upload_car_size.
       '422':
@@ -387,6 +389,7 @@ async def ipfs_add_car(request: web.Request):
             )
         message = storage_metadata.message
         sync = storage_metadata.sync
+        validate_sender_not_blocked(message, config)
 
         await _verify_message_signature(
             pending_message=message, signature_verifier=signature_verifier
