@@ -70,6 +70,9 @@ ipfs:
 
 aleph:
   queue_topic: ALEPH-TEST
+  # Sender addresses whose live messages this node rejects (case-insensitive).
+  # On-chain replays are still processed to keep history consistent.
+  blocked_senders: []
   # Each pyaleph process exits with status 2 when its event loop has not run
   # for this many seconds (a synchronous call that never returned), so Docker
   # restarts the container. Keep it above postgres.statement_timeout_ms.
