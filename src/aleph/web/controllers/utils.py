@@ -22,6 +22,7 @@ from aleph.schemas.messages_query_params import DEFAULT_MESSAGES_PER_PAGE
 from aleph.schemas.pending_messages import BasePendingMessage, parse_message
 from aleph.services.ipfs import IpfsService
 from aleph.services.p2p.pubsub import publish as pub_p2p
+from aleph.toolkit.blocklist import is_blocked_sender
 from aleph.toolkit.shield import shielded
 from aleph.toolkit.timestamp import utc_now
 from aleph.types.db_session import DbSession
@@ -241,11 +242,25 @@ async def mq_read_one_message(
         await mq_queue.cancel(consumer_tag)
 
 
-def validate_message_dict(message_dict: Mapping[str, Any]) -> BasePendingMessage:
+def validate_sender_not_blocked(
+    pending_message: BasePendingMessage, config: Config
+) -> None:
+    """Reject a message if its sender is configured as blocked."""
+    if is_blocked_sender(pending_message.sender, config.aleph.blocked_senders.value):
+        raise web.HTTPForbidden(text="Sender is blocked by this node")
+
+
+def validate_message_dict(
+    message_dict: Mapping[str, Any], config: Config
+) -> BasePendingMessage:
     try:
-        return parse_message(message_dict)
+        message = parse_message(message_dict)
     except InvalidMessageException as e:
         raise web.HTTPUnprocessableEntity(text=str(e))
+
+    validate_sender_not_blocked(message, config)
+
+    return message
 
 
 class PublicationStatus(BaseModel):
@@ -342,11 +357,13 @@ async def broadcast_and_process_message(
     # Attribute the request to the message's sender in the request log.
     request[SENDER_KEY] = pending_message.sender
 
+    # Blocked senders must be rejected before publishing or processing anything.
+    config = get_config_from_request(request)
+    validate_sender_not_blocked(pending_message, config)
+
     # In sync mode, wait for a message processing event. We need to create the queue
     # before publishing the message on P2P topics in order to guarantee that the event
     # will be picked up.
-    config = get_config_from_request(request)
-
     if sync:
         mq_channel = await get_mq_channel_from_request(request=request, logger=logger)
         mq_queue = await mq_make_aleph_message_topic_queue(
