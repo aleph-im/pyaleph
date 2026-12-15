@@ -61,7 +61,7 @@ def _validate_request_data(config: Config, request_data: Dict) -> BasePendingMes
             reason="'data': must be deserializable as JSON."
         )
 
-    return validate_message_dict(message_dict)
+    return validate_message_dict(message_dict, config)
 
 
 async def _pub_on_p2p_topics(
@@ -126,7 +126,7 @@ async def pub_json(request: web.Request):
             schema:
               $ref: '#/components/schemas/PublicationStatus'
       '403':
-        description: Unauthorized topic
+        description: Unauthorized topic or blocked sender
       '422':
         description: Invalid data format
     """
@@ -188,6 +188,8 @@ async def pub_message(request: web.Request):
           application/json:
             schema:
               $ref: '#/components/schemas/BroadcastStatus'
+      '403':
+        description: Sender is blocked by this node
       '422':
         description: Validation error
     """
@@ -199,7 +201,9 @@ async def pub_message(request: web.Request):
         # Body must be valid JSON
         raise web.HTTPUnprocessableEntity()
 
-    pending_message = validate_message_dict(request_data.message_dict)
+    pending_message = validate_message_dict(
+        request_data.message_dict, get_config_from_request(request)
+    )
     broadcast_status = await broadcast_and_process_message(
         pending_message=pending_message,
         message_dict=request_data.message_dict,

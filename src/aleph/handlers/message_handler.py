@@ -37,6 +37,7 @@ from aleph.handlers.content.vm import VmMessageHandler
 from aleph.handlers.content.vprogram import VProgramMessageHandler
 from aleph.schemas.pending_messages import parse_message
 from aleph.storage import StorageService
+from aleph.toolkit.blocklist import is_blocked_sender
 from aleph.toolkit.timestamp import timestamp_to_datetime
 from aleph.types.db_session import DbSession, DbSessionFactory
 from aleph.types.files import FileType
@@ -52,6 +53,8 @@ from aleph.types.message_status import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+BLOCKED_SENDER_LOG_INTERVAL = dt.timedelta(minutes=1)
 
 
 def get_tx_height_from_pending_message(
@@ -80,6 +83,7 @@ class BaseMessageHandler:
         config: Config,
     ):
         self.storage_service = storage_service
+        self.config = config
 
         vm_handler = VmMessageHandler()
 
@@ -184,6 +188,18 @@ class MessagePublisher(BaseMessageHandler):
         )
         self.session_factory = session_factory
         self.pending_message_exchange = pending_message_exchange
+        self._blocked_sender_log_at: Dict[str, dt.datetime] = {}
+
+    def _log_blocked_sender(self, item_hash: str, sender: str) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        last_log_at = self._blocked_sender_log_at.get(sender)
+        if last_log_at is None or now - last_log_at >= BLOCKED_SENDER_LOG_INTERVAL:
+            LOGGER.warning(
+                "Dropping message %s from blocked sender %s",
+                item_hash,
+                sender,
+            )
+            self._blocked_sender_log_at[sender] = now
 
     async def _publish_pending_message(self, pending_message: PendingMessageDb) -> None:
         mq_message = aio_pika.Message(body=f"{pending_message.id}".encode("utf-8"))
@@ -207,6 +223,12 @@ class MessagePublisher(BaseMessageHandler):
             try:
                 # we don't check signatures yet.
                 message = parse_message(message_dict)
+
+                if origin != MessageOrigin.ONCHAIN and is_blocked_sender(
+                    message.sender, self.config.aleph.blocked_senders.value
+                ):
+                    self._log_blocked_sender(message.item_hash, message.sender)
+                    return None
             except InvalidMessageException as e:
                 LOGGER.warning(e)
                 reject_new_pending_message(
