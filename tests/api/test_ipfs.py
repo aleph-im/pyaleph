@@ -211,6 +211,32 @@ async def test_auth_upload_happy_path(
 
 
 @pytest.mark.asyncio
+async def test_auth_upload_blocked_sender(
+    api_client, session_factory: DbSessionFactory, mock_config
+):
+    """A blocked sender is rejected before the file is pinned."""
+    mock_config.aleph.blocked_senders.value = [IPFS_MESSAGE_DICT["sender"].lower()]
+    ipfs_service = _get_ipfs_service_mock(api_client)
+
+    form_data = aiohttp.FormData()
+    form_data.add_field("file", BytesIO(FILE_CONTENT))
+    form_data.add_field(
+        "metadata",
+        json.dumps({"message": IPFS_MESSAGE_DICT, "sync": False}),
+        content_type="application/json",
+    )
+
+    response = await api_client.post(IPFS_ADD_FILE_URI, data=form_data)
+    body = await response.text()
+    assert response.status == 403, body
+    assert "Sender is blocked by this node" in body
+    ipfs_service.add_file.assert_not_called()
+
+    with session_factory() as session:
+        assert get_file(session=session, file_hash=EXPECTED_FILE_CID) is None
+
+
+@pytest.mark.asyncio
 async def test_auth_upload_bad_signature(
     api_client, session_factory: DbSessionFactory, mocker
 ):
@@ -743,6 +769,29 @@ async def test_add_car_missing_file(api_client_with_dag_import) -> None:
     body = await response.text()
     assert response.status == 422, body
     assert "Missing 'file'" in body
+
+    ipfs_service = _get_ipfs_service_mock(api_client_with_dag_import)
+    ipfs_service.dag_import.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_add_car_blocked_sender(api_client_with_dag_import, mock_config) -> None:
+    message = _build_dir_store_message(DIR_ROOT_CID)
+    mock_config.aleph.blocked_senders.value = [message["sender"].lower()]
+
+    car_bytes = build_carv1(DIR_ROOT_CID)
+    form_data = aiohttp.FormData()
+    form_data.add_field("file", BytesIO(car_bytes), filename="dir.car")
+    form_data.add_field(
+        "metadata",
+        json.dumps({"message": message, "sync": False}),
+        content_type="application/json",
+    )
+
+    response = await api_client_with_dag_import.post(IPFS_ADD_CAR_URI, data=form_data)
+    body = await response.text()
+    assert response.status == 403, body
+    assert "Sender is blocked by this node" in body
 
     ipfs_service = _get_ipfs_service_mock(api_client_with_dag_import)
     ipfs_service.dag_import.assert_not_called()
