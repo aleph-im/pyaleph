@@ -7,7 +7,7 @@ from io import BytesIO
 from typing import Any, Optional
 
 import aiohttp
-import orjson
+import meteorjson
 import pytest
 import pytest_asyncio
 from aleph_message.models import Chain, ItemHash
@@ -400,7 +400,7 @@ async def add_json(
     json: Any,
     expected_file_hash: ItemHash,
 ):
-    serialized_json = orjson.dumps(json)
+    serialized_json = meteorjson.dumps(json)
 
     post_response = await api_client.post(uri, json=json)
     assert post_response.status == 200, await post_response.text()

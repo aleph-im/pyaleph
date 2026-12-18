@@ -8,7 +8,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import IO, Any, Union
 
-import orjson
+import meteorjson
 import pydantic
 
 # The actual type of serialized JSON as returned by the JSON serializer.
@@ -19,24 +19,23 @@ SerializedJson = bytes
 # serializer changes easier.
 SerializedJsonInput = Union[bytes, str]
 
-# Note: JSONDecodeError is a subclass of ValueError, but the JSON module sometimes throws
-#       raw value errors, including on NaN because of our custom parse_constant.
-DecodeError = orjson.JSONDecodeError
+# meteorjson is the patched drop-in fork of orjson.
+DecodeError = meteorjson.JSONDecodeError
 
 
 def load(fp: IO) -> Any:
-    raise NotImplementedError("orjson does not provide load")
+    raise NotImplementedError("meteorjson does not provide load")
 
 
 def loads(s: Union[bytes, str]) -> Any:
     try:
-        return orjson.loads(s)
+        return meteorjson.loads(s)
     except TypeError:
         return json.loads(s)
 
 
 def dump(fp: IO, obj: Any) -> None:
-    raise NotImplementedError("orjson does not provide dump")
+    raise NotImplementedError("meteorjson does not provide dump")
 
 
 def extended_json_encoder(obj: Any) -> Any:
@@ -59,8 +58,10 @@ def extended_json_encoder(obj: Any) -> Any:
 
 def dumps(obj: Any, sort_keys: bool = True) -> bytes:
     try:
-        opts = orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS if sort_keys else 0
-        return orjson.dumps(obj, option=opts)
+        opts = (
+            meteorjson.OPT_SORT_KEYS | meteorjson.OPT_NON_STR_KEYS if sort_keys else 0
+        )
+        return meteorjson.dumps(obj, option=opts)
     except TypeError:
         return json.dumps(
             obj, default=extended_json_encoder, sort_keys=sort_keys
