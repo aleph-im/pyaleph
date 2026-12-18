@@ -44,7 +44,7 @@ dependencies = [
   "dataclasses-json==0.6.7",
   "eth-account==0.13.7",
   "eth-typing==6.0.0",
-  "gunicorn==26.2.0",
+  "gunicorn==27.0.1",
   "hexbytes==2.0.0",
   "meteorjson>=3.13.0,<4",                                                                                                 # Patched orjson fork (CVE-2026-111182)
   "msgpack==1.2.3",                                                                                                        # required by aiocache
