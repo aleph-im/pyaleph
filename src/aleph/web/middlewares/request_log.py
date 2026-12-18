@@ -27,7 +27,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 
-import orjson
+import meteorjson
 from aiohttp import web
 
 REQUEST_LOGGER_NAME = "aleph.http"
@@ -69,7 +69,7 @@ def _clean(value: str) -> str:
     """
     Make a string from the request safe to serialise. aiohttp decodes header
     values with surrogateescape, so bytes that are not UTF-8 arrive as lone
-    surrogates, which orjson refuses: they become U+FFFD instead.
+    surrogates, which meteorjson refuses: they become U+FFFD instead.
     """
     return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
@@ -109,4 +109,4 @@ def format_request_log(
         # "claimed", not "signed": the signature is verified later, in the pipeline.
         "auth": "claimed" if sender is not None else "anonymous",
     }
-    return orjson.dumps(line)
+    return meteorjson.dumps(line)

@@ -23,6 +23,25 @@ def test_loads_invalid_json():
         _ = aleph_json.loads(s)
 
 
+def test_loads_invalid_utf8():
+    with pytest.raises(aleph_json.DecodeError):
+        _ = aleph_json.loads(b"\xff")
+
+
+def test_loads_distinguishes_colliding_keys():
+    # CVE-2026-111182: both keys collide in orjson's key cache.
+    payload = '{"admin": false, "group:tkim2bobgfja6gmln7n": true}'
+    assert aleph_json.loads(payload) == {
+        "admin": False,
+        "group:tkim2bobgfja6gmln7n": True,
+    }
+
+    assert aleph_json.loads('{"admin": false}') == {"admin": False}
+    assert aleph_json.loads('{"group:tkim2bobgfja6gmln7n": true}') == {
+        "group:tkim2bobgfja6gmln7n": True,
+    }
+
+
 def test_reject_nans():
     """
     Test that the implementation rejects NaN as it is not part of the official
@@ -46,11 +65,12 @@ def test_serialized_json_type():
 
     actual = json.loads(serialized_json)
     assert actual == expected
+    assert aleph_json.loads(serialized_json) == expected
 
 
 def test_loads_large_ints_json():
     """
-    Check that the output of dumps and loads don't raise TypeError errors caused by large ints on orjson library.
+    Check that the output of dumps and loads don't raise TypeError errors caused by large ints on meteorjson.
     """
 
     expected = {
