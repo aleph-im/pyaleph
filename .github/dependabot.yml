@@ -8,3 +8,10 @@ updates:
     open-pull-requests-limit: 10
     schedule:
       interval: "daily"
+    ignore:
+      # aiobotocore==3.10.0 pins botocore<1.43.118; boto3 releases in lockstep
+      # with botocore and must stay in the same range until aiobotocore updates.
+      - dependency-name: "boto3"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
