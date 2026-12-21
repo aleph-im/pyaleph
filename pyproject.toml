@@ -69,7 +69,7 @@ dependencies = [
   "substrate-interface==1.8.1",
   "types-aiofiles==25.1.0.20260518",
   "typing-extensions==4.15.0",
-  "ujson==5.13.0",                                                                                                         # required by aiocache
+  "ujson==6.1.0",                                                                                                          # required by aiocache
   "urllib3==2.8.0",
   "uvloop>=0.21,<0.25",                                                                                                    # Pinned to 0.21 as long as we use aiohttp v3.13.3, new version should fix compatibility
   "web3==7.16.0",
@@ -92,7 +92,7 @@ optional-dependencies.testing = [
   "ipfshttpclient==0.8.0a2", # eth/web3 test dependency, for some reason"
   "more-itertools==11.1.0",
   "moto[server]==5.2.7",
-  "pytest==9.1.1",
+  "pytest==9.2.0",
   "pytest-aiohttp==1.1.1",
   "pytest-asyncio==1.4.0",
   "pytest-cov==7.1.0",
