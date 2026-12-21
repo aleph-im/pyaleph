@@ -118,7 +118,11 @@ class StorageService:
         )
 
     async def _recover_cached_content(
-        self, item_hash: str, engine: ItemType
+        self,
+        item_hash: str,
+        engine: ItemType,
+        timeout: int = 2,
+        tries: int = 1,
     ) -> RawContent:
         """Delete a corrupt cache entry and refetch its raw bytes from the network.
 
@@ -133,6 +137,8 @@ class StorageService:
         return await self.get_hash_content(
             item_hash,
             engine=engine,
+            timeout=timeout,
+            tries=tries,
             use_network=True,
             use_ipfs=True,
         )
@@ -346,7 +352,18 @@ class StorageService:
             json_content = aleph_json.loads(content.value)
         except aleph_json.DecodeError as e:
             LOGGER.exception("Can't decode JSON")
-            raise InvalidContent("Cannot decode JSON") from e
+            if content.source == ContentSource.DB:
+                content = await self._recover_cached_content(
+                    content_hash, engine, timeout=timeout, tries=tries
+                )
+                try:
+                    json_content = aleph_json.loads(content.value)
+                except aleph_json.DecodeError as retry_e:
+                    raise InvalidContent(
+                        f"Content still invalid after retry: {retry_e}"
+                    ) from retry_e
+            else:
+                raise InvalidContent("Cannot decode JSON") from e
 
         return MessageContent(
             hash=content.hash,

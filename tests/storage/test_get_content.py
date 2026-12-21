@@ -3,6 +3,7 @@ import json
 from typing import AsyncIterable, Dict, Optional
 
 import pytest
+from aleph_message.models import ItemType
 
 from aleph.exceptions import InvalidContent
 from aleph.schemas.message_content import ContentSource
@@ -202,14 +203,86 @@ async def test_get_invalid_json(mocker):
     """
 
     non_json_content = b"<span>How do you like HTML?</span"
+    content_hash = _sha256_hex(non_json_content)
+    mocker.patch("aleph.storage.p2p_http_request_hash", return_value=non_json_content)
     storage_manager = StorageService(
-        MockStorageEngine(files={"1234": non_json_content}),
+        MockStorageEngine(files={content_hash: non_json_content}),
         ipfs_service=mocker.AsyncMock(),
         node_cache=mocker.AsyncMock(),
     )
 
     with pytest.raises(InvalidContent):
-        _content = await storage_manager.get_json("1234")
+        _content = await storage_manager.get_json(content_hash, engine=ItemType.storage)
+
+
+@pytest.mark.asyncio
+async def test_get_json_corrupt_cache_refetches(mocker):
+    """Cached JSON that fails to parse is deleted and refetched from the network."""
+    content_hash = "QmWVxvresoeadRbCeG4BmvsoSsqHV7VwUNuGK6nUCKKFGQ"
+    real_json = b'{"recovered": true}'
+
+    mocker.patch("aleph.storage.p2p_http_request_hash", return_value=real_json)
+    verify_mock = mocker.patch.object(StorageService, "_verify_content_hash")
+
+    storage_engine = MockStorageEngine(files={content_hash: b'{"truncated":'})
+    storage_manager = StorageService(
+        storage_engine,
+        ipfs_service=mocker.AsyncMock(),
+        node_cache=mocker.AsyncMock(),
+    )
+
+    call_log = []
+    original = storage_manager.get_hash_content
+
+    async def traced(*args, **kwargs):
+        call_log.append(kwargs)
+        return await original(*args, **kwargs)
+
+    storage_manager.get_hash_content = traced
+
+    content = await storage_manager.get_json(content_hash, timeout=60, tries=3)
+
+    assert content.value == {"recovered": True}
+    assert content.source == ContentSource.P2P
+    assert storage_engine.files[content_hash] == real_json
+    verify_mock.assert_called_once()
+    assert len(call_log) == 2
+    assert call_log[0]["timeout"] == 60
+    assert call_log[0]["tries"] == 3
+    assert call_log[1]["timeout"] == 60
+    assert call_log[1]["tries"] == 3
+    assert call_log[1]["use_network"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_json_corrupt_cache_retry_does_not_loop(mocker):
+    """A corrupt entry is refetched exactly once; a second parse failure raises."""
+    bad_json = b'{"truncated":'
+    content_hash = _sha256_hex(bad_json)
+
+    mocker.patch("aleph.storage.p2p_http_request_hash", return_value=bad_json)
+
+    storage_engine = MockStorageEngine(files={content_hash: bad_json})
+    storage_manager = StorageService(
+        storage_engine,
+        ipfs_service=mocker.AsyncMock(),
+        node_cache=mocker.AsyncMock(),
+    )
+
+    call_log = []
+    original = storage_manager.get_hash_content
+
+    async def traced(*args, **kwargs):
+        call_log.append(kwargs)
+        return await original(*args, **kwargs)
+
+    storage_manager.get_hash_content = traced
+
+    with pytest.raises(InvalidContent, match="Content still invalid after retry"):
+        await storage_manager.get_json(content_hash, engine=ItemType.storage)
+
+    assert len(call_log) == 2
+    assert call_log[1]["use_network"] is True
 
 
 @pytest.mark.asyncio
