@@ -47,7 +47,7 @@ dependencies = [
   "gunicorn==27.0.1",
   "hexbytes==2.0.0",
   "meteorjson>=3.13.0,<4",                                                                                                 # Patched orjson fork (CVE-2026-111182)
-  "msgpack==1.2.3",                                                                                                        # required by aiocache
+  "msgpack==1.2.4",                                                                                                        # required by aiocache
   "multiaddr==0.2.0",                                                                                                      # for libp2p-stubs
   "prometheus-client>=0.21,<1",
   "protobuf==7.36.0",
