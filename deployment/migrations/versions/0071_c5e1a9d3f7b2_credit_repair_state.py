@@ -1,7 +1,7 @@
 """Add the credit_repair_state table
 
 Revision ID: c5e1a9d3f7b2
-Revises: a7c3e9f2d5b1
+Revises: a7d2e9c4b6f1
 Create Date: 2026-07-20
 
 Single-row bookkeeping for the boot-time credit balances repair: which drain
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "c5e1a9d3f7b2"
-down_revision = "a7c3e9f2d5b1"
+down_revision = "a7d2e9c4b6f1"
 branch_labels = None
 depends_on = None
 
