@@ -52,7 +52,7 @@ dependencies = [
   "prometheus-client>=0.21,<1",
   "protobuf==7.36.0",
   "psycopg2-binary==2.9.12",                                                                                               # Note: psycopg3 is not yet supported by SQLAlchemy
-  "pycryptodome==3.23.0",
+  "pycryptodome==4.8.0",
   "pydantic==2.13.4",
   "pymultihash==0.8.2",                                                                                                    # for libp2p-stubs
   "pynacl==1.6.2",
