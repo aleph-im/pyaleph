@@ -70,7 +70,9 @@ ipfs:
 
 aleph:
   queue_topic: ALEPH-TEST
-  # Sender addresses whose live messages this node rejects (case-insensitive).
+  # Sender or owner addresses whose live messages this node rejects
+  # (EVM addresses are case-insensitive). Both message.sender and
+  # content.address are checked, and blocked accounts cannot receive credits.
   # On-chain replays are still processed to keep history consistent.
   blocked_senders: []
   # Each pyaleph process exits with status 2 when its event loop has not run

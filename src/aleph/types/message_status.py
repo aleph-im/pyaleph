@@ -163,6 +163,12 @@ class PermissionDenied(InvalidMessageException):
     error_code = ErrorCode.PERMISSION_DENIED
 
 
+class BlockedSender(PermissionDenied):
+    """
+    The message sender or owner is on the node's blocklist.
+    """
+
+
 class FileNotFoundException(RetryMessageException):
     """
     A file required to process the message could not be found, locally and/or

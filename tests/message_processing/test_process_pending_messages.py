@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 import pytest
 from configmanager import Config
 
@@ -125,6 +128,81 @@ async def test_add_pending_message_keeps_blocked_onchain_replay(
 ):
     message = load_fixture_message("test-data-pending-messaging.json")
     mock_config.aleph.blocked_senders.value = [message["sender"].lower()]
+
+    message_publisher = MessagePublisher(
+        session_factory=session_factory,
+        storage_service=test_storage_service,
+        config=mock_config,
+        pending_message_exchange=mocker.AsyncMock(),
+    )
+
+    result = await message_publisher.add_pending_message(
+        message_dict=message,
+        reception_time=utc_now(),
+        origin=MessageOrigin.ONCHAIN,
+    )
+
+    assert result is not None
+    with session_factory() as session:
+        assert session.query(PendingMessageDb).count() == 1
+
+
+def _message_with_owner(message: dict, owner: str) -> dict:
+    content = json.loads(message["item_content"])
+    content["address"] = owner
+    item_content = json.dumps(content, separators=(",", ":"))
+    return {
+        **message,
+        "item_content": item_content,
+        "item_hash": hashlib.sha256(item_content.encode()).hexdigest(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_add_pending_message_drops_blocked_owner(
+    mocker,
+    mock_config: Config,
+    session_factory: DbSessionFactory,
+    test_storage_service: StorageService,
+):
+    owner = "0xAbCdEf0123456789AbCdEf0123456789AbCdEf01"
+    message = _message_with_owner(
+        load_fixture_message("test-data-pending-messaging.json"), owner
+    )
+    mock_config.aleph.blocked_senders.value = [owner.lower()]
+
+    message_publisher = MessagePublisher(
+        session_factory=session_factory,
+        storage_service=test_storage_service,
+        config=mock_config,
+        pending_message_exchange=mocker.AsyncMock(),
+    )
+
+    result = await message_publisher.add_pending_message(
+        message_dict=message,
+        reception_time=utc_now(),
+        origin=MessageOrigin.P2P,
+    )
+
+    assert result is None
+
+    with session_factory() as session:
+        assert session.query(PendingMessageDb).count() == 0
+        assert get_message_status(session, message["item_hash"]) is None
+
+
+@pytest.mark.asyncio
+async def test_add_pending_message_keeps_blocked_owner_onchain_replay(
+    mocker,
+    mock_config: Config,
+    session_factory: DbSessionFactory,
+    test_storage_service: StorageService,
+):
+    owner = "0xAbCdEf0123456789AbCdEf0123456789AbCdEf01"
+    message = _message_with_owner(
+        load_fixture_message("test-data-pending-messaging.json"), owner
+    )
+    mock_config.aleph.blocked_senders.value = [owner.lower()]
 
     message_publisher = MessagePublisher(
         session_factory=session_factory,

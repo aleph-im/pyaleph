@@ -595,6 +595,7 @@ def update_credit_balances_distribution(
     csv_rows = []
 
     for index, credit_entry in enumerate(credits_list):
+        credit_index = credit_entry.get("credit_index", index)
         address = credit_entry["address"]
         raw_amount = int(credit_entry["amount"])
         amount = _apply_credit_precision_multiplier(raw_amount, message_timestamp)
@@ -618,7 +619,7 @@ def update_credit_balances_distribution(
             session=session,
             address=address,
             credit_ref=message_hash,
-            credit_index=index,
+            credit_index=credit_index,
             amount=amount,
             expiration_date=expiration_date,
             message_timestamp=message_timestamp,
@@ -629,7 +630,7 @@ def update_credit_balances_distribution(
                 address,
                 amount,
                 message_hash,
-                index,
+                credit_index,
                 message_timestamp,
                 last_update,
                 price,

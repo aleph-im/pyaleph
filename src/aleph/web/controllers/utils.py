@@ -22,7 +22,7 @@ from aleph.schemas.messages_query_params import DEFAULT_MESSAGES_PER_PAGE
 from aleph.schemas.pending_messages import BasePendingMessage, parse_message
 from aleph.services.ipfs import IpfsService
 from aleph.services.p2p.pubsub import publish as pub_p2p
-from aleph.toolkit.blocklist import is_blocked_sender
+from aleph.toolkit.blocklist import is_blocked_address
 from aleph.toolkit.shield import shielded
 from aleph.toolkit.timestamp import utc_now
 from aleph.types.db_session import DbSession
@@ -245,9 +245,15 @@ async def mq_read_one_message(
 def validate_sender_not_blocked(
     pending_message: BasePendingMessage, config: Config
 ) -> None:
-    """Reject a message if its sender is configured as blocked."""
-    if is_blocked_sender(pending_message.sender, config.aleph.blocked_senders.value):
+    """Reject a message if its sender or inline owner is configured as blocked."""
+    blocked_addresses = config.aleph.blocked_senders.value
+    if is_blocked_address(pending_message.sender, blocked_addresses):
         raise web.HTTPForbidden(text="Sender is blocked by this node")
+
+    content = pending_message.content
+    owner = getattr(content, "address", None) if content is not None else None
+    if owner is not None and is_blocked_address(owner, blocked_addresses):
+        raise web.HTTPForbidden(text="Message owner is blocked by this node")
 
 
 def validate_message_dict(
@@ -284,7 +290,6 @@ async def pub_on_p2p_topics(
     payload: Union[str, bytes],
     logger: logging.Logger,
 ) -> List[Protocol]:
-
     failed_publications = []
 
     if ipfs_service:
