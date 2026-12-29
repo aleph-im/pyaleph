@@ -21,7 +21,7 @@ classifiers = [
 ]
 dynamic = [ "version" ]
 dependencies = [
-  "aio-pika==9.6.2",
+  "aio-pika==10.2.3",
   "aiobotocore==3.10.0",
   "aiocache==0.12.3",
   "aiofiles==25.1.0",
