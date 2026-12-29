@@ -3,6 +3,7 @@ import logging
 from typing import (
     Any,
     Dict,
+    Iterable,
     List,
     Literal,
     Mapping,
@@ -14,9 +15,11 @@ from typing import (
 )
 
 from aleph_message.models import Chain, ChainRef, PostContent
+from configmanager import Config
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import update
 
+from aleph.config import get_config
 from aleph.db.accessors.balances import get_credit_balance
 from aleph.db.accessors.balances import update_balances as update_balances_db
 from aleph.db.accessors.balances import (
@@ -44,6 +47,7 @@ from aleph.schemas.credit_transfer import (
     CreditExpenseContent,
     CreditTransferContent,
 )
+from aleph.toolkit.blocklist import is_blocked_address
 from aleph.toolkit.timestamp import timestamp_to_datetime
 from aleph.types.db_session import DbSession
 from aleph.types.message_status import (
@@ -111,13 +115,42 @@ def update_credit_balances_distribution(
     content: CreditDistributionContent,
     message_hash: str,
     message_timestamp: dt.datetime,
+    blocked_addresses: Iterable[str] = (),
 ) -> None:
     dist = content.distribution
-    LOGGER.info("Updating credit balances for %d addresses", len(dist.credits))
+    allowed_credits: List[Dict[str, Any]] = []
 
+    for index, entry in enumerate(dist.credits):
+        if is_blocked_address(entry.address, blocked_addresses):
+            LOGGER.warning(
+                "Skipping credit distribution to blocked account %s "
+                "(credit_index=%d, amount=%d, message=%s)",
+                entry.address,
+                index,
+                entry.amount,
+                message_hash,
+            )
+            continue
+        entry_dict = entry.model_dump()
+        entry_dict["credit_index"] = index
+        allowed_credits.append(entry_dict)
+
+    if not allowed_credits:
+        LOGGER.info(
+            "All %d credit distribution recipients in message %s are blocked",
+            len(dist.credits),
+            message_hash,
+        )
+        return
+
+    LOGGER.info(
+        "Updating credit balances for %d of %d addresses",
+        len(allowed_credits),
+        len(dist.credits),
+    )
     update_credit_balances_distribution_db(
         session=session,
-        credits_list=[entry.model_dump() for entry in dist.credits],
+        credits_list=allowed_credits,
         token=dist.token,
         chain=dist.chain,
         message_hash=message_hash,
@@ -151,8 +184,20 @@ def update_credit_balances_transfer(
     message_timestamp: dt.datetime,
     sender_address: str,
     whitelisted_addresses: List[str],
+    blocked_addresses: Iterable[str] = (),
 ) -> None:
     credits_list = content.transfer.credits
+
+    blocked_recipients = [
+        entry.address
+        for entry in credits_list
+        if is_blocked_address(entry.address, blocked_addresses)
+    ]
+    if blocked_recipients:
+        raise InvalidMessageFormat(
+            f"Transfer recipient is blocked by this node: "
+            f"{', '.join(blocked_recipients)}"
+        )
 
     # Reject self-transfers
     for entry in credits_list:
@@ -215,6 +260,7 @@ class PostMessageHandler(ContentHandler):
         scoring_addresses: List[str],
         scoring_channel: str,
         scoring_metrics_post_type: str,
+        config: Optional[Config] = None,
     ):
         self.balances_addresses = balances_addresses
         self.balances_post_type = balances_post_type
@@ -224,6 +270,11 @@ class PostMessageHandler(ContentHandler):
         self.scoring_addresses = scoring_addresses
         self.scoring_channel = scoring_channel
         self.scoring_metrics_post_type = scoring_metrics_post_type
+        self._config = config
+
+    def _blocked_addresses(self) -> Iterable[str]:
+        config = self._config or get_config()
+        return config.aleph.blocked_senders.value
 
     async def check_dependencies(self, session: DbSession, message: MessageDb):
         content = get_post_content(message)
@@ -333,6 +384,7 @@ class PostMessageHandler(ContentHandler):
                     ),
                     message_hash=message.item_hash,
                     message_timestamp=observed_time,
+                    blocked_addresses=self._blocked_addresses(),
                 )
             elif (
                 content.type == "aleph_credit_expense"
@@ -356,6 +408,7 @@ class PostMessageHandler(ContentHandler):
                     message_timestamp=observed_time,
                     sender_address=content.address,
                     whitelisted_addresses=self.credit_balances_addresses,
+                    blocked_addresses=self._blocked_addresses(),
                 )
             LOGGER.info("Done updating credit balances")
 
@@ -373,7 +426,6 @@ class PostMessageHandler(ContentHandler):
             )
 
     async def process(self, session: DbSession, messages: List[MessageDb]) -> None:
-
         for message in messages:
             await self.process_post(session=session, message=message)
 

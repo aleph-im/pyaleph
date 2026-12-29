@@ -37,12 +37,13 @@ from aleph.handlers.content.vm import VmMessageHandler
 from aleph.handlers.content.vprogram import VProgramMessageHandler
 from aleph.schemas.pending_messages import parse_message
 from aleph.storage import StorageService
-from aleph.toolkit.blocklist import is_blocked_sender
+from aleph.toolkit.blocklist import first_blocked_address
 from aleph.toolkit.timestamp import timestamp_to_datetime
 from aleph.types.db_session import DbSession, DbSessionFactory
 from aleph.types.files import FileType
 from aleph.types.message_processing_result import ProcessedMessage, RejectedMessage
 from aleph.types.message_status import (
+    BlockedSender,
     ErrorCode,
     InvalidMessageException,
     InvalidMessageFormat,
@@ -99,6 +100,7 @@ class BaseMessageHandler:
                 scoring_addresses=config.aleph.scoring.addresses.value,
                 scoring_channel=config.aleph.scoring.channel.value,
                 scoring_metrics_post_type=config.aleph.scoring.metrics_post_type.value,
+                config=config,
             ),
             MessageType.program: vm_handler,
             MessageType.store: StoreMessageHandler(
@@ -190,16 +192,16 @@ class MessagePublisher(BaseMessageHandler):
         self.pending_message_exchange = pending_message_exchange
         self._blocked_sender_log_at: Dict[str, dt.datetime] = {}
 
-    def _log_blocked_sender(self, item_hash: str, sender: str) -> None:
+    def _log_blocked_sender(self, item_hash: str, blocked_address: str) -> None:
         now = dt.datetime.now(dt.timezone.utc)
-        last_log_at = self._blocked_sender_log_at.get(sender)
+        last_log_at = self._blocked_sender_log_at.get(blocked_address)
         if last_log_at is None or now - last_log_at >= BLOCKED_SENDER_LOG_INTERVAL:
             LOGGER.warning(
-                "Dropping message %s from blocked sender %s",
+                "Dropping message %s involving blocked account %s",
                 item_hash,
-                sender,
+                blocked_address,
             )
-            self._blocked_sender_log_at[sender] = now
+            self._blocked_sender_log_at[blocked_address] = now
 
     async def _publish_pending_message(self, pending_message: PendingMessageDb) -> None:
         mq_message = aio_pika.Message(body=f"{pending_message.id}".encode("utf-8"))
@@ -224,10 +226,18 @@ class MessagePublisher(BaseMessageHandler):
                 # we don't check signatures yet.
                 message = parse_message(message_dict)
 
-                if origin != MessageOrigin.ONCHAIN and is_blocked_sender(
-                    message.sender, self.config.aleph.blocked_senders.value
-                ):
-                    self._log_blocked_sender(message.item_hash, message.sender)
+                owner = getattr(message.content, "address", None)
+                blocked_address = (
+                    first_blocked_address(
+                        sender=message.sender,
+                        owner=owner,
+                        blocked_addresses=self.config.aleph.blocked_senders.value,
+                    )
+                    if origin != MessageOrigin.ONCHAIN
+                    else None
+                )
+                if blocked_address is not None:
+                    self._log_blocked_sender(message.item_hash, blocked_address)
                     return None
             except InvalidMessageException as e:
                 LOGGER.warning(e)
@@ -371,6 +381,30 @@ class MessageHandler(BaseMessageHandler):
         super().__init__(storage_service=storage_service, config=config)
         self._signature_verifier = signature_verifier
 
+    def _validate_not_blocked(
+        self,
+        pending_message: PendingMessageDb,
+        owner: Optional[str] = None,
+    ) -> None:
+        if pending_message.origin == MessageOrigin.ONCHAIN:
+            return
+
+        blocked_address = first_blocked_address(
+            sender=pending_message.sender,
+            owner=owner,
+            blocked_addresses=self.config.aleph.blocked_senders.value,
+        )
+        if blocked_address is not None:
+            LOGGER.warning(
+                "Rejecting message %s involving blocked account %s",
+                pending_message.item_hash,
+                blocked_address,
+            )
+            raise BlockedSender(
+                f"Message {pending_message.item_hash} involves blocked account "
+                f"{blocked_address}"
+            )
+
     async def verify_signature(self, pending_message: PendingMessageDb) -> None:
         if pending_message.check_message:
             await self._signature_verifier.verify_signature(pending_message)
@@ -454,9 +488,17 @@ class MessageHandler(BaseMessageHandler):
     async def verify_and_fetch_message(
         self, session: DbSession, pending_message: PendingMessageDb
     ) -> MessageDb:
+        self._validate_not_blocked(pending_message=pending_message)
         await self.verify_signature(pending_message=pending_message)
         validated_message = await self.fetch_pending_message(
             pending_message=pending_message
+        )
+        self._validate_not_blocked(
+            pending_message=pending_message,
+            owner=(
+                validated_message.owner
+                or getattr(validated_message.parsed_content, "address", None)
+            ),
         )
         content_handler = self.get_content_handler(pending_message.type)
 
@@ -496,11 +538,16 @@ class MessageHandler(BaseMessageHandler):
                  is a new one or a confirmation.
         """
 
+        self._validate_not_blocked(pending_message=pending_message)
+
         # Note: Check if message already exists (and confirm it)
         existing_message = get_message_by_item_hash(
             session=session, item_hash=ItemHash(pending_message.item_hash)
         )
         if existing_message:
+            self._validate_not_blocked(
+                pending_message=pending_message, owner=existing_message.owner
+            )
             await self.confirm_existing_message(
                 session=session,
                 existing_message=existing_message,
@@ -514,6 +561,9 @@ class MessageHandler(BaseMessageHandler):
             session=session, item_hash=ItemHash(pending_message.item_hash)
         )
         if forgotten_message:
+            self._validate_not_blocked(
+                pending_message=pending_message, owner=forgotten_message.owner
+            )
             await self.confirm_existing_forgotten_message(
                 session=session,
                 forgotten_message=forgotten_message,
