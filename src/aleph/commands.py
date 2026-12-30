@@ -212,7 +212,9 @@ async def main(args: List[str]) -> None:
 
         if args.repair:
             await repair_node(
-                storage_service=storage_service, session_factory=session_factory
+                storage_service=storage_service,
+                session_factory=session_factory,
+                repair_storage=args.repair_native_storage,
             )
         else:
             LOGGER.info("Repair operations disabled by CLI arguments")

@@ -84,6 +84,24 @@ class PendingTxProcessor(MqWatcher):
         else:
             LOGGER.debug("TX contains no message")
 
+    @staticmethod
+    def _consume_completed_tasks(done: Set[asyncio.Task]) -> None:
+        """Retrieve every completed task's exception so it is logged with context.
+
+        ``asyncio.wait`` does not consume task exceptions. Without this, failures
+        are only reported later as "Task exception was never retrieved".
+        """
+        for task in done:
+            if task.cancelled():
+                continue
+            exception = task.exception()
+            if exception is not None:
+                LOGGER.error(
+                    "Pending tx task %s failed",
+                    task.get_name(),
+                    exc_info=(type(exception), exception, exception.__traceback__),
+                )
+
     async def process_pending_txs(self, max_concurrent_tasks: int):
         """
         Process chain transactions in the Pending TX queue.
@@ -105,18 +123,21 @@ class PendingTxProcessor(MqWatcher):
                     done, tasks = await asyncio.wait(
                         tasks, return_when=asyncio.FIRST_COMPLETED
                     )
+                    self._consume_completed_tasks(done)
 
                 if pending_tx.tx.protocol == ChainSyncProtocol.OFF_CHAIN_SYNC:
                     seen_offchain_hashes.add(pending_tx.tx.content)
 
                 tx_task = asyncio.create_task(
-                    self.handle_pending_tx(pending_tx, seen_ids=seen_ids)
+                    self.handle_pending_tx(pending_tx, seen_ids=seen_ids),
+                    name=f"pending-tx-{pending_tx.tx.hash}",
                 )
                 tasks.add(tx_task)
 
             # Wait for the last tasks
             if tasks:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+                self._consume_completed_tasks(done)
 
 
 async def handle_txs_task(config: Config):
