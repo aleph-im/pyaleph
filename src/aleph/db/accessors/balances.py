@@ -18,7 +18,8 @@ from typing import (
 )
 
 from aleph_message.models import Chain, MessageType
-from sqlalchemy import case, func, select, text
+from eth_utils import is_hex_address, to_checksum_address
+from sqlalchemy import case, exists, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.sql import ColumnElement, Select
 
@@ -29,6 +30,7 @@ from aleph.db.models import (
     CreditRepairStateDb,
     MessageDb,
 )
+from aleph.db.models.account_costs import AccountCostsDb
 from aleph.toolkit.constants import (
     CREDIT_PRECISION_CUTOFF_TIMESTAMP,
     CREDIT_PRECISION_MULTIPLIER,
@@ -129,6 +131,32 @@ def get_total_balance(
 
     result = session.execute(select_stmt).one_or_none()
     return Decimal(0) if result is None else result.balance or Decimal(0)
+
+
+def resolve_balance_read_address(session: DbSession, address: str) -> str:
+    """Resolve one key for the public balance view only, never for spending.
+
+    Prefer an exact ledger key even if its balance is zero. Do not combine
+    lots, locks or tokens across historical case variants. Use indexed
+    equality checks rather than applying lower() to the tables.
+    """
+    if not address.startswith("0x") or not is_hex_address(address):
+        return address
+    checksum = to_checksum_address(address)
+    lower = address.lower()
+    if address not in (lower, checksum, "0x" + address[2:].upper()):
+        return address  # Do not silently repair invalid mixed-case input.
+    candidates = list(dict.fromkeys((address, checksum, lower)))
+    if len(candidates) == 1:
+        return address
+    checks = [
+        exists().where(AlephBalanceDb.address == key)
+        | exists().where(AlephCreditBalanceDb.address == key)
+        | exists().where(AccountCostsDb.owner == key)
+        for key in candidates
+    ]
+    present = session.execute(select(*checks)).one()
+    return next((key for key, found in zip(candidates, present) if found), address)
 
 
 def get_total_detailed_balance(

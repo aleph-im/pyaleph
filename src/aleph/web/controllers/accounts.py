@@ -20,6 +20,7 @@ from aleph.db.accessors.balances import (
     get_credit_balances,
     get_resource_consumed_credits,
     get_total_detailed_balance,
+    resolve_balance_read_address,
 )
 from aleph.db.accessors.cost import get_total_cost_for_address
 from aleph.db.accessors.files import get_address_files_for_api, get_address_files_stats
@@ -338,6 +339,7 @@ async def get_account_balance(request: web.Request):
 
     session_factory: DbSessionFactory = get_session_factory_from_request(request)
     with session_factory() as session:
+        address = resolve_balance_read_address(session, address)
         balance, details = get_total_detailed_balance(
             session=session, address=address, chain=query_params.chain
         )
