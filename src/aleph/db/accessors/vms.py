@@ -4,6 +4,7 @@ from typing import Iterable, Optional
 from sqlalchemy import delete, func, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 
+from aleph.db.models.messages import MessageStatusDb
 from aleph.db.models.vms import (
     CodeVolumeDb,
     DataVolumeDb,
@@ -18,6 +19,7 @@ from aleph.db.models.vms import (
     VProgramVerifiedVolumeDb,
 )
 from aleph.types.db_session import DbSession
+from aleph.types.message_status import MessageStatus
 from aleph.types.vms import VmVersion
 
 
@@ -117,8 +119,22 @@ def get_vms_dependent_volumes(
         select(VProgramVerifiedVolumeDb.vm_hash.label("vm_hash")).where(
             VProgramVerifiedVolumeDb.hash_tree == volume_hash
         ),
-    ).limit(1)
-    vm_hash = session.execute(legs).scalar()
+    ).subquery()
+    # Garbage collection can leave VM rows behind. Exclude only terminal
+    # references *before* LIMIT so a live user of the same file still wins.
+    # Missing status and recoverable REMOVING records must keep protecting it.
+    terminal = (
+        select(MessageStatusDb.item_hash)
+        .where(
+            MessageStatusDb.item_hash == legs.c.vm_hash,
+            MessageStatusDb.status.in_(
+                [MessageStatus.REMOVED, MessageStatus.FORGOTTEN]
+            ),
+        )
+        .exists()
+    )
+    dependency = select(legs.c.vm_hash).where(~terminal).limit(1)
+    vm_hash = session.execute(dependency).scalar()
     if vm_hash is None:
         return None
     return session.get(VmBaseDb, vm_hash)
