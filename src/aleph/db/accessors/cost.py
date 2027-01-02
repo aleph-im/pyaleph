@@ -91,24 +91,38 @@ def get_total_costs_for_address_grouped_by_message(
     else:
         total_prop = AccountCostsDb.cost_hold
 
-    id_field = func.min(AccountCostsDb.id)
-
-    select_stmt = (
+    # Sum the account's line items before joining confirmations. A message
+    # can be confirmed by multiple transactions, even at the same height.
+    costs = (
         select(
-            AccountCostsDb.item_hash, ChainTxDb.height, func.sum(total_prop), id_field
+            AccountCostsDb.item_hash,
+            func.sum(total_prop).label("cost"),
+            func.min(AccountCostsDb.id).label("first_id"),
         )
-        .select_from(AccountCostsDb)
-        .join(
-            message_confirmations,
-            message_confirmations.c.item_hash == AccountCostsDb.item_hash,
-        )
-        .join(ChainTxDb, message_confirmations.c.tx_hash == ChainTxDb.hash)
         .where(
             (AccountCostsDb.owner == address)
             & (AccountCostsDb.payment_type == payment_type)
         )
-        .group_by(AccountCostsDb.item_hash, ChainTxDb.height)
-        .order_by(asc(id_field))
+        .group_by(AccountCostsDb.item_hash)
+        .subquery()
+    )
+    # An inner join excludes unconfirmed messages. MAX >= cutoff iff any
+    # confirmation qualifies, matching get_post_cutoff_total_cost_for_address.
+    select_stmt = (
+        select(
+            costs.c.item_hash,
+            func.max(ChainTxDb.height),
+            costs.c.cost,
+            costs.c.first_id,
+        )
+        .select_from(costs)
+        .join(
+            message_confirmations,
+            message_confirmations.c.item_hash == costs.c.item_hash,
+        )
+        .join(ChainTxDb, message_confirmations.c.tx_hash == ChainTxDb.hash)
+        .group_by(costs.c.item_hash, costs.c.cost, costs.c.first_id)
+        .order_by(asc(costs.c.first_id))
     )
 
     return (session.execute(select_stmt)).all()
