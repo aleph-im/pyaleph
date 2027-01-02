@@ -16,9 +16,8 @@ Two responsibilities per run:
 Both operations are idempotent. A run that finds the next partition
 already present and nothing past the cutoff is a no-op.
 
-The DEFAULT partition is left untouched. If it ever contains rows the
-cron logs a warning (operational signal that the lookahead is too
-short or that out-of-range data is arriving).
+Rows in DEFAULT move into newly created months in the same transaction.
+The cron warns if other out-of-range rows remain.
 
 Locking. The metrics tables carry a foreign key to ``messages``, and every
 partition inherits it, so partition DDL locks ``messages`` too: CREATE
@@ -161,6 +160,30 @@ class MetricsPartitionCronJob(BaseCronJob):
                 lower.isoformat(),
                 upper.isoformat(),
             )
+            # Block new routed writes before inspecting DEFAULT. Direct
+            # writers to the child must also wait until the move commits.
+            session.execute(text(f"LOCK TABLE ONLY {table} IN ACCESS EXCLUSIVE MODE"))
+            default = f"{table}_default"
+            session.execute(text(f"LOCK TABLE {default} IN ACCESS EXCLUSIVE MODE"))
+            bounds = {"lower": lower, "upper": upper}
+            window = "measured_at >= :lower AND measured_at < :upper"
+            overlap = session.execute(
+                text(f"SELECT EXISTS (SELECT FROM {default} WHERE {window})"),
+                bounds,
+            ).scalar()
+            # PostgreSQL refuses CREATE PARTITION while any matching rows
+            # remain in DEFAULT. Stage just that month, including original
+            # identity values. Rollback restores DEFAULT on any failure.
+            staging = f"pending_{name}"
+            if overlap:
+                session.execute(
+                    text(
+                        f"CREATE TEMP TABLE {staging} ON COMMIT DROP AS "
+                        f"WITH moved AS (DELETE FROM {default} WHERE {window} "
+                        "RETURNING *) SELECT * FROM moved"
+                    ),
+                    bounds,
+                )
             session.execute(
                 text(
                     f"CREATE TABLE {name} PARTITION OF {table} "
@@ -168,6 +191,10 @@ class MetricsPartitionCronJob(BaseCronJob):
                     f"TO ('{ts_literal(upper)}')"
                 )
             )
+            if overlap:
+                session.execute(
+                    text(f"INSERT INTO {table} SELECT * FROM pg_temp.{staging}")
+                )
 
     @staticmethod
     def _drop_partition(
