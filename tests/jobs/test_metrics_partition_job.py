@@ -432,3 +432,47 @@ async def test_partition_drop_does_not_deadlock_with_message_insert(
     assert inserted == 1
     for name in to_drop:
         assert name not in remaining
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["crn_metrics", "ccn_metrics"])
+async def test_rollover_moves_only_matching_default_rows(session_factory, table):
+    start = add_months(_now_month(), 3)
+    end = add_months(start, 1)
+    with session_factory() as session:
+        session.add(_scoring_message("msg-rollover"))
+        session.flush()
+        for instant in (start, end - dt.timedelta(microseconds=1), end):
+            session.execute(
+                text(
+                    f"INSERT INTO {table} (item_hash, measured_at, node_id) "
+                    "VALUES ('msg-rollover', :instant, 'test-node')"
+                ),
+                {"instant": instant},
+            )
+        before = session.execute(
+            text(f"SELECT * FROM {table}_default ORDER BY measured_at")
+        ).all()
+        assert len(before) == 3
+        session.commit()
+
+    job = MetricsPartitionCronJob(
+        session_factory, retention_months=12, lookahead_months=3
+    )
+    for _ in range(2):
+        assert await job.run(now=_now_month(), job=_make_cron_row())
+        with session_factory() as session:
+            for parent in ("crn_metrics", "ccn_metrics"):
+                assert partition_name(parent, start) in {
+                    name for name, _, _ in _list(session, parent)
+                }
+            assert (
+                session.execute(
+                    text(f"SELECT * FROM {table} ORDER BY measured_at")
+                ).all()
+                == before
+            )
+            assert (
+                session.execute(text(f"SELECT * FROM {table}_default")).all()
+                == before[2:]
+            )
