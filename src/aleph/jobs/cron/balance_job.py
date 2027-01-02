@@ -93,11 +93,14 @@ class BalanceCronJob(BaseCronJob):
                         cost,
                     )
 
-                    should_remove = remaining_balance < cost and (
+                    # Exempt messages still need the recovery check below.
+                    billable = (
                         height is not None
                         and height >= STORE_AND_PROGRAM_COST_CUTOFF_HEIGHT
                     )
-                    remaining_balance = max(0, remaining_balance - cost)
+                    should_remove = billable and remaining_balance < cost
+                    if billable:
+                        remaining_balance = max(0, remaining_balance - cost)
 
                     status = get_message_status(session, item_hash)
                     if status is None:
